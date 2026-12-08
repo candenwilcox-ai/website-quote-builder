@@ -12,8 +12,6 @@
     "dev": "node --watch server.js",
     "cf:dev": "wrangler dev",
     "cf:deploy": "wrangler deploy",
-    "cf:db:local": "wrangler d1 migrations apply DB --local",
-    "cf:db:remote": "wrangler d1 migrations apply DB --remote",
     "test": "node --test"
   },
   "dependencies": {

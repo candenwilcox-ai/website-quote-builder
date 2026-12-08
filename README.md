@@ -24,42 +24,35 @@ Use a Node.js host that supports persistent disk storage for SQLite, keep `.env`
 
 Uploaded customer images are stored with their project specifications in SQLite. SVG, PNG, JPG, and WebP files up to 3 MB each are accepted.
 
-## Publish on Cloudflare
+## Publish on Cloudflare with Supabase
 
-The Cloudflare Worker uses D1 for project records and R2 for customer uploads. It does not need a local SQLite database or `.env` file. D1 and R2 have free-plan quotas; check Cloudflare's current limits for your expected traffic and storage. To keep customer uploads below R2's 10 GB-month free storage allowance, the app stops accepting uploads once its stored uploads total 8 GB. Requests without uploads can still be submitted.
+The Cloudflare Worker serves the site and API. Supabase stores project submissions in Postgres and customer uploads in a private Storage bucket. The Worker uses a server-side service-role key; never put that key in frontend code, commit it, or send it in chat. Supabase plan limits and billing can change, so check the current plan and usage limits before creating a project.
 
-1. Install Node.js 22.13 or newer, download/extract this project, and open a terminal in its folder.
-2. Install the deployment tool and sign in to your free Cloudflare account:
+1. Create a Supabase project in your account.
+2. In the Supabase SQL Editor, run the contents of [`supabase/schema.sql`](./supabase/schema.sql). This creates the tables and a private `customer-uploads` bucket. Row-level security is enabled; only the Worker’s server-side service key should access customer data.
+3. In the Cloudflare Worker settings, add these secrets:
+
+   - `SUPABASE_URL`: the Project URL from Supabase.
+   - `SUPABASE_SERVICE_ROLE_KEY`: the server-side service-role/secret key from Supabase. Do not use a publishable/anon key.
+   - `ADMIN_USERNAME`: your private dashboard username.
+   - `ADMIN_PASSWORD`: a unique password with at least 12 characters.
+
+   You can also add them from this project directory with `npx.cmd wrangler secret put SECRET_NAME`. Wrangler prompts for the value without adding it to source files.
+4. Install dependencies and sign in to Cloudflare:
 
    ```powershell
    npm.cmd install
    npx.cmd wrangler login
    ```
 
-3. Create the database and upload bucket:
+5. Deploy the Worker:
 
    ```powershell
-   npx.cmd wrangler d1 create crafted-studio-db --binding DB --update-config
-   npx.cmd wrangler r2 bucket create crafted-studio-uploads --binding UPLOADS --update-config
-   ```
-
-   These commands add the resource IDs to `wrangler.jsonc` automatically.
-   If you connect GitHub to an existing Worker, its name must match the `name` in `wrangler.jsonc`. The current Worker is named `website-quote-builders`.
-4. Set the private dashboard login. Wrangler will prompt you for each value:
-
-   ```powershell
-   npx.cmd wrangler secret put ADMIN_USERNAME
-   npx.cmd wrangler secret put ADMIN_PASSWORD
-   ```
-
-   Use a unique password with at least 12 characters. Do not commit or share it.
-5. Apply the database schema and publish:
-
-   ```powershell
-   npx.cmd wrangler d1 migrations apply DB --remote
    npx.cmd wrangler deploy
    ```
 
-Wrangler prints the public URL when deployment succeeds. Open that URL for the website and add `/admin` for the private dashboard. Customer requests and uploaded images are stored in D1 and R2. The Cloudflare version does not send email notifications; review new requests in the dashboard. Requests already stored in your computer's SQLite database are not copied to Cloudflare.
+Wrangler prints the public URL when deployment succeeds. Open that URL for the website and add `/admin` for the private dashboard. The Cloudflare version does not send email notifications; review new requests in the dashboard. Requests already stored in your computer's SQLite database are not copied to Supabase.
 
-To redeploy after changes, run `npx.cmd wrangler deploy` from the project folder. To connect a GitHub repository for automatic deployments instead, configure the same D1/R2 bindings and secrets in the Cloudflare dashboard and use the repository's `wrangler.jsonc`.
+The D1 database created during the previous Cloudflare setup is no longer used by this version and has not been deleted or migrated. Leave it untouched until you confirm it contains no data you need. The R2 checkout was not completed; this version does not require an R2 subscription or bucket.
+
+To redeploy after changes, run `npx.cmd wrangler deploy` from the project folder. If you connect GitHub to Cloudflare Builds, configure the Supabase secrets in Cloudflare before deploying this version.

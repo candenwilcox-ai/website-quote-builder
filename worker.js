@@ -5,7 +5,8 @@ const statuses = ["New Request", "Reviewing", "Quote Sent", "Approved", "In Prog
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const sessionDuration = 8 * 60 * 60 * 1000;
-const maxStoredUploadBytes = 8 * 1024 * 1024 * 1024;
+const maxUploadBytes = 3 * 1024 * 1024;
+const defaultStorageBucket = "customer-uploads";
 
 function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -16,6 +17,72 @@ function jsonResponse(data, status = 200, headers = {}) {
 
 function errorResponse(error) {
   return jsonResponse({ error: error.message || "Something went wrong. Please try again." }, error.status || 500);
+}
+
+function getSupabaseConfig(env) {
+  const rawUrl = String(env.SUPABASE_URL || "").replace(/\/+$/, "");
+  const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
+  const bucket = String(env.SUPABASE_BUCKET || defaultStorageBucket);
+  if (!rawUrl || !serviceKey) {
+    throw Object.assign(new Error("Supabase is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."), { status: 503 });
+  }
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw Object.assign(new Error("SUPABASE_URL must be a valid HTTPS URL."), { status: 503 });
+  }
+  if (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(url.hostname)) {
+    throw Object.assign(new Error("SUPABASE_URL must use HTTPS."), { status: 503 });
+  }
+  if (!/^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$/.test(bucket)) {
+    throw Object.assign(new Error("SUPABASE_BUCKET is invalid."), { status: 503 });
+  }
+  return { baseUrl: rawUrl, serviceKey, bucket };
+}
+
+async function supabaseFetch(env, path, options = {}) {
+  const { baseUrl, serviceKey } = getSupabaseConfig(env);
+  const response = await fetch(`${baseUrl}/${path}`, {
+    ...options,
+    headers: {
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+      ...(options.headers || {})
+    }
+  });
+  if (!response.ok) {
+    throw Object.assign(new Error(`Supabase request failed (${response.status}).`), {
+      status: response.status === 404 ? 404 : 502
+    });
+  }
+  return response;
+}
+
+async function supabaseJson(env, path, options = {}) {
+  const response = await supabaseFetch(env, path, options);
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new Error("Supabase returned an invalid response."), { status: 502 });
+  }
+}
+
+function storageObjectPath(bucket, key) {
+  const encodedKey = key.split("/").map((part) => encodeURIComponent(part)).join("/");
+  return `storage/v1/object/${encodeURIComponent(bucket)}/${encodedKey}`;
+}
+
+async function deleteStoredUploads(env, uploads) {
+  if (!uploads.length) return;
+  const { bucket } = getSupabaseConfig(env);
+  await supabaseJson(env, `storage/v1/object/${encodeURIComponent(bucket)}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prefixes: uploads.map(({ key }) => key) })
+  });
 }
 
 async function readJson(request, maxBytes = 24 * 1024 * 1024) {
@@ -149,20 +216,29 @@ async function handleLogin(request, env) {
   const body = await readJson(request, 2048);
   const ipHash = await hashIp(request.headers.get("CF-Connecting-IP") || "unknown", env.ADMIN_PASSWORD);
   const cutoff = Date.now() - 5 * 60 * 1000;
-  const recentAttempts = await env.DB.prepare(
-    "SELECT COUNT(*) AS count FROM login_attempts WHERE ip_hash = ? AND attempted_at > ?"
-  ).bind(ipHash, cutoff).first();
-  if (Number(recentAttempts?.count || 0) >= 5) {
+  const recentAttempts = await supabaseJson(env,
+    `rest/v1/login_attempts?select=id&ip_hash=eq.${ipHash}&attempted_at=gt.${cutoff}&limit=5`);
+  if (recentAttempts.length >= 5) {
     return jsonResponse({ error: "Too many attempts. Please wait a few minutes." }, 429);
   }
   const usernameMatches = await constantTimeEqual(body.username, env.ADMIN_USERNAME || "admin");
   const passwordMatches = await constantTimeEqual(body.password, env.ADMIN_PASSWORD);
   if (!usernameMatches || !passwordMatches) {
-    await env.DB.prepare("INSERT INTO login_attempts (ip_hash, attempted_at) VALUES (?, ?)").bind(ipHash, Date.now()).run();
-    await env.DB.prepare("DELETE FROM login_attempts WHERE attempted_at < ?").bind(Date.now() - 24 * 60 * 60 * 1000).run();
+    await supabaseJson(env, "rest/v1/login_attempts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ ip_hash: ipHash, attempted_at: Date.now() })
+    });
+    await supabaseJson(env, `rest/v1/login_attempts?attempted_at=lt.${Date.now() - 24 * 60 * 60 * 1000}`, {
+      method: "DELETE",
+      headers: { Prefer: "return=minimal" }
+    });
     return jsonResponse({ error: "Those sign-in details don’t match." }, 401);
   }
-  await env.DB.prepare("DELETE FROM login_attempts WHERE ip_hash = ?").bind(ipHash).run();
+  await supabaseJson(env, `rest/v1/login_attempts?ip_hash=eq.${ipHash}`, {
+    method: "DELETE",
+    headers: { Prefer: "return=minimal" }
+  });
   const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
   const token = await createSession(env.ADMIN_PASSWORD);
   return jsonResponse({ ok: true }, 200, {
@@ -171,12 +247,13 @@ async function handleLogin(request, env) {
 }
 
 async function getProject(env, id) {
-  return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
+  const projects = await supabaseJson(env, `rest/v1/projects?id=eq.${id}&select=*`);
+  return projects[0] || null;
 }
 
 function projectSummary(project) {
-  const breakdown = JSON.parse(project.quote_breakdown);
-  const specifications = JSON.parse(project.specifications);
+  const breakdown = typeof project.quote_breakdown === "string" ? JSON.parse(project.quote_breakdown) : project.quote_breakdown;
+  const specifications = typeof project.specifications === "string" ? JSON.parse(project.specifications) : project.specifications;
   return {
     ...project,
     quote_breakdown: breakdown,
@@ -200,33 +277,12 @@ async function handleProjectSubmission(request, env) {
   const uploadFiles = [];
   if (specs.logo) uploadFiles.push({ slot: "logo", item: specs.logo, bytes: decodeUpload(specs.logo) });
   specs.images.forEach((item, index) => uploadFiles.push({ slot: `image-${index}`, item, bytes: decodeUpload(item) }));
-  const totalUploadBytes = uploadFiles.reduce((total, upload) => total + upload.bytes.byteLength, 0);
-  if (totalUploadBytes) {
-    const reservation = await env.DB.prepare(`UPDATE upload_quota
-      SET bytes_used = bytes_used + ?
-      WHERE id = 1 AND bytes_used + ? <= ?`)
-      .bind(totalUploadBytes, totalUploadBytes, maxStoredUploadBytes).run();
-    if (!reservation.meta.changes) {
-      return jsonResponse({ error: "Image storage is temporarily full. Please submit your request without uploads." }, 413);
-    }
+  if (uploadFiles.some(({ bytes }) => bytes.byteLength > maxUploadBytes)) {
+    return jsonResponse({ error: "Each uploaded image must be smaller than 3 MB." }, 413);
   }
-  let inserted;
-  try {
-    inserted = await env.DB.prepare(`INSERT INTO projects
-      (created_at, customer_name, customer_email, phone, business_name, notes, quote, quote_breakdown, specifications)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(new Date().toISOString(), name, email, phone, businessName, notes, quote.total, JSON.stringify(quote), "{}")
-      .run();
-  } catch (error) {
-    if (totalUploadBytes) {
-      await env.DB.prepare("UPDATE upload_quota SET bytes_used = bytes_used - ? WHERE id = 1")
-        .bind(totalUploadBytes).run();
-    }
-    throw error;
-  }
-  const id = Number(inserted.meta.last_row_id);
+  const uploadPrefix = `projects/${crypto.randomUUID()}`;
   const uploads = uploadFiles.map(({ slot, item, bytes }) => {
-    const key = `projects/${id}/${slot}`;
+    const key = `${uploadPrefix}/${slot}`;
     if (slot === "logo") {
       specs.logo = { name: item.name, type: item.type, key };
     } else {
@@ -235,21 +291,53 @@ async function handleProjectSubmission(request, env) {
     }
     return { key, item, bytes };
   });
-  try {
-    const uploadResults = await Promise.allSettled(uploads.map(({ key, item, bytes }) => env.UPLOADS.put(key, bytes, {
-      httpMetadata: { contentType: item.type }
-    })));
+  if (uploads.length) {
+    const uploadResults = await Promise.allSettled(uploads.map(async ({ key, item, bytes }) => {
+      const { bucket } = getSupabaseConfig(env);
+      const response = await supabaseFetch(env, storageObjectPath(bucket, key), {
+        method: "POST",
+        headers: { "Content-Type": item.type, "x-upsert": "false" },
+        body: bytes
+      });
+      await response.body?.cancel();
+    }));
     const failedUpload = uploadResults.find((result) => result.status === "rejected");
-    if (failedUpload) throw failedUpload.reason;
-    await env.DB.prepare("UPDATE projects SET specifications = ? WHERE id = ?").bind(JSON.stringify(specs), id).run();
+    if (failedUpload) {
+      try {
+        await deleteStoredUploads(env, uploads);
+      } catch (cleanupError) {
+        console.error("Failed to remove incomplete Supabase uploads:", cleanupError.message);
+      }
+      throw failedUpload.reason;
+    }
+  }
+  let inserted;
+  try {
+    inserted = await supabaseJson(env, "rest/v1/projects?select=id", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({
+        customer_name: name,
+        customer_email: email,
+        phone,
+        business_name: businessName,
+        notes,
+        quote: quote.total,
+        quote_breakdown: quote,
+        specifications: specs
+      })
+    });
   } catch (error) {
-    await Promise.allSettled(uploads.map(({ key }) => env.UPLOADS.delete(key)));
-    await env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(id).run();
-    if (totalUploadBytes) {
-      await env.DB.prepare("UPDATE upload_quota SET bytes_used = bytes_used - ? WHERE id = 1")
-        .bind(totalUploadBytes).run();
+    try {
+      await deleteStoredUploads(env, uploads);
+    } catch (cleanupError) {
+      console.error("Failed to remove uploads after an unsuccessful project save:", cleanupError.message);
     }
     throw error;
+  }
+  const id = Number(inserted?.[0]?.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    throw Object.assign(new Error("Supabase did not confirm the project was saved."), { status: 502 });
   }
   return jsonResponse({
     id,
@@ -270,24 +358,30 @@ async function handleAdminRequest(request, env, url) {
   }
   if (!(await hasAdminSession(request, env))) return jsonResponse({ error: "Please sign in again." }, 401);
   if (request.method === "GET" && url.pathname === "/api/admin/projects") {
-    const result = await env.DB.prepare(
-      "SELECT id, created_at, status, customer_name, customer_email, phone, business_name, quote FROM projects ORDER BY id DESC"
-    ).all();
-    return jsonResponse(result.results || []);
+    const projects = await supabaseJson(env, "rest/v1/projects?select=id,created_at,status,customer_name,customer_email,phone,business_name,quote&order=id.desc");
+    return jsonResponse(projects || []);
   }
   const uploadMatch = url.pathname.match(/^\/api\/admin\/projects\/(\d+)\/uploads\/(logo|image-\d+)$/);
   if (uploadMatch && request.method === "GET") {
     const project = await getProject(env, Number(uploadMatch[1]));
     if (!project) return jsonResponse({ error: "Project not found." }, 404);
-    const specifications = JSON.parse(project.specifications);
+    const specifications = typeof project.specifications === "string"
+      ? JSON.parse(project.specifications)
+      : project.specifications;
     const upload = uploadMatch[2] === "logo"
       ? specifications.logo
       : specifications.images[Number(uploadMatch[2].slice("image-".length))];
     if (!upload?.key || !["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(upload.type)) {
       return jsonResponse({ error: "Image not found." }, 404);
     }
-    const object = await env.UPLOADS.get(upload.key);
-    if (!object) return jsonResponse({ error: "Image not found." }, 404);
+    const { bucket } = getSupabaseConfig(env);
+    let object;
+    try {
+      object = await supabaseFetch(env, storageObjectPath(bucket, upload.key));
+    } catch (error) {
+      if (error.status === 404) return jsonResponse({ error: "Image not found." }, 404);
+      throw error;
+    }
     return new Response(object.body, {
       headers: {
         "Content-Type": upload.type,
@@ -301,9 +395,12 @@ async function handleAdminRequest(request, env, url) {
   if (statusMatch && request.method === "PATCH") {
     const body = await readJson(request, 2048);
     if (!statuses.includes(body.status)) return jsonResponse({ error: "Choose a valid project status." }, 400);
-    const result = await env.DB.prepare("UPDATE projects SET status = ? WHERE id = ?")
-      .bind(body.status, Number(statusMatch[1])).run();
-    if (!result.meta.changes) return jsonResponse({ error: "Project not found." }, 404);
+    const result = await supabaseJson(env, `rest/v1/projects?id=eq.${Number(statusMatch[1])}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({ status: body.status })
+    });
+    if (!result?.length) return jsonResponse({ error: "Project not found." }, 404);
     return jsonResponse({ ok: true });
   }
   const projectMatch = url.pathname.match(/^\/api\/admin\/projects\/(\d+)$/);
