@@ -44,6 +44,7 @@ The Cloudflare Worker uses D1 for project records and R2 for customer uploads. I
    ```
 
    These commands add the resource IDs to `wrangler.jsonc` automatically.
+   If you connect GitHub to an existing Worker, its name must match the `name` in `wrangler.jsonc`. The current Worker is named `website-quote-builders`.
 4. Set the private dashboard login. Wrangler will prompt you for each value:
 
    ```powershell
