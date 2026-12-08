@@ -10,9 +10,16 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "wrangler deploy",
+    "cf:db:local": "wrangler d1 migrations apply DB --local",
+    "cf:db:remote": "wrangler d1 migrations apply DB --remote",
     "test": "node --test"
   },
   "dependencies": {
     "nodemailer": "^10.6.4"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.1"
   }
 }
