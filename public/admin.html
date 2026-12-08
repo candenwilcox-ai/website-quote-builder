@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Studio dashboard — Crafted Studio</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body class="admin-body">
+  <header class="admin-header"><a class="brand" href="/"><span class="brand-mark">c.</span><span>crafted<span class="brand-light">studio</span></span></a><span>PRIVATE STUDIO DASHBOARD</span><button id="logout-button" hidden>Sign out ↗</button></header>
+  <main class="admin-main">
+    <section class="login-card" id="login-view"><div class="eyebrow"><span class="eyebrow-line"></span> JUST FOR YOU</div><h1>Your studio,<br><em>all in one place.</em></h1><p>Sign in to see the latest project requests.</p><form id="login-form"><label class="field-label">Username<input name="username" autocomplete="username" required></label><label class="field-label">Password<input name="password" type="password" autocomplete="current-password" required></label><button class="button button-dark" type="submit">Sign in <span>↗</span></button><div class="form-message" id="login-message" role="status"></div></form></section>
+    <section class="dashboard" id="dashboard-view" hidden><div class="dashboard-title"><div><div class="eyebrow"><span class="eyebrow-line"></span> YOUR STUDIO</div><h1>Project <em>requests.</em></h1><p>Every new idea, in one place.</p></div><span class="request-count" id="request-count"></span></div><div class="dashboard-content"><div class="project-list"><div class="project-list-header"><span>INBOX</span><button id="refresh-button">↻ Refresh</button></div><div id="project-list-items"></div></div><article class="project-detail" id="project-detail"><div class="empty-detail"><span>✳</span><h2>Good things start here.</h2><p>Choose a project to see the details.</p></div></article></div></section>
+  </main>
+</body>
+</html>

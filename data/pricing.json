@@ -1,0 +1,39 @@
+{
+  "tiers": {
+    "basic": { "label": "Basic", "price": 300, "pages": 3, "maxFunctionalFeatures": 0, "delivery": "1–2 weeks" },
+    "standard": { "label": "Standard", "price": 500, "pages": 5, "maxFunctionalFeatures": 1, "delivery": "2–3 weeks" },
+    "professional": { "label": "Professional", "price": 800, "pages": 8, "maxFunctionalFeatures": 2, "delivery": "3–4 weeks" },
+    "advanced": { "label": "Advanced", "price": 1200, "pages": 12, "maxFunctionalFeatures": 4, "delivery": "4–6 weeks" }
+  },
+  "functionalityFeatures": ["Online booking", "Online store", "Customer login", "Blog"],
+  "additionalPage": 75,
+  "customFunctionality": 200,
+  "complexity": {
+    "Minimalist": 0,
+    "Traditional": 0,
+    "Professional": 50,
+    "Modern": 75,
+    "Creative": 100,
+    "Bold": 100,
+    "Luxury": 150
+  },
+  "features": {
+    "Online booking": 150,
+    "Online store": 300,
+    "Customer login": 200,
+    "Custom animations": 100,
+    "Blog": 100,
+    "Photo gallery": 50,
+    "Google Maps integration": 40,
+    "Contact forms": 40,
+    "SEO optimization": 100,
+    "Mobile optimization": 0,
+    "Customer testimonials": 35,
+    "FAQ section": 35,
+    "Homepage": 0,
+    "About Us page": 0,
+    "Contact page": 0,
+    "Services page": 0,
+    "Pricing page": 0
+  }
+}
